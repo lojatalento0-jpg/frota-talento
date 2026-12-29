@@ -98,6 +98,7 @@ fieldset[disabled]{opacity:.85}.previous p{padding:8px 0;border-bottom:1px solid
 dialog{scroll-padding-bottom:155px}
 #entry .body{padding-bottom:145px}
 #entry [aria-invalid=true],#entry .tile:has([aria-invalid=true]){border:2px solid var(--erro)}
+#report{display:block;margin:20px auto 0;font-size:14px;font-weight:450;color:var(--suave)}
 #level{margin-top:-4px}#level:empty{display:none}
 .uploads{display:flex;gap:8px}.uploads .tile{flex:1;min-width:0}
 @media(max-width:680px){.topo .btn,.topo small,.vehicle span{font-size:14px}.search select{font-size:16px}.grid{gap:8px}.vehicle svg{height:38px}}
@@ -118,6 +119,7 @@ dialog{scroll-padding-bottom:155px}
 <div class="search"><input type="search" id="query" placeholder="Buscar peça, oficina, serviço…" aria-label="Buscar no histórico"><select aria-label="Filtrar período" id="period"><option value="">Todo o período</option><option value="month">Este mês</option><option value="year">Este ano</option><option value="12">Últimos 12 meses</option></select></div>
 </section>
 <div id="results"></div>
+<button class="link" id="report" hidden>Relatar erro no aplicativo</button>
 </main>
 <dialog id="sheet" aria-labelledby="title"></dialog>
 <dialog id="viewer" aria-label="Ver anexo"></dialog>
@@ -395,7 +397,7 @@ async function load(){
  $('home').inert=true;$('filters').inert=true;
  try{
   const data=await api.snapshot();if(requestId!==loadId)return false;state=data;signedInUser=api.profile.user_id;
-  $('notice').innerHTML='';$('filters').hidden=false;$('refresh').hidden=$('logout').hidden=false;
+  $('notice').innerHTML='';$('filters').hidden=false;$('refresh').hidden=$('logout').hidden=$('report').hidden=false;
   $('identity').textContent=api.profile.name+' · '+(yard()?'Pátio':'Escritório');
   render();return true;
  }catch(e){
@@ -420,7 +422,7 @@ function resetToLogin(message=''){
 }
 window.addEventListener('fleet-session-expired',()=>resetToLogin('Sua sessão expirou. Entre novamente.'));
 function loginScreen(){
- $('identity').textContent='Loja Talento';$('refresh').hidden=$('logout').hidden=true;$('filters').hidden=true;
+ $('identity').textContent='Loja Talento';$('refresh').hidden=$('logout').hidden=$('report').hidden=true;$('filters').hidden=true;
  $('notice').innerHTML='';$('results').innerHTML='';
  if(!FLEET_CONFIG.url||!FLEET_CONFIG.key){
   $('home').innerHTML='<div class="summary"><h2>Manutenção da frota</h2><p class="muted">Versão preparada para revisão. A conexão com o banco ainda precisa ser configurada antes da liberação para a equipe.</p></div>';return
@@ -569,6 +571,16 @@ function showPickup(issue){
  input.setAttribute('capture','environment');
  if(!draft)input.click();
 }
+// Reports about the app itself. Same words and call in every Talento app; the answer goes to the Painel.
+function showReport(){
+ pending=[];context={type:'report',id:'report'};
+ const choices=list=>'<option value="">Escolha…</option>'+Object.entries(list).map(([key,text])=>`<option value="${key}">${text}</option>`).join('');
+ openForm('Relatar erro no aplicativo',`<p class="aviso info">Não informe cliente, pedido ou endereço. Seu login e a data ficam registrados.</p>
+ <label class="campo">Tipo<select name="kind" required>${choices({error:'Erro no aplicativo',workflow_issue:'Problema no processo',improvement:'Sugestão de melhoria'})}</select></label>
+ <label class="campo">O que aconteceu ou pode melhorar?<textarea name="description" required minlength="10" maxlength="1000" rows="4"></textarea></label>
+ <label class="campo">Impacto<select name="impact" required>${choices({blocked:'Impediu a tarefa',delayed:'Atrasou a tarefa',workaround:'Consegui continuar de outro jeito',no_impact:'Não houve impacto; é uma ideia'})}</select></label>`,
+ '<button type="button" class="btn" data-close>Cancelar</button><button type="submit" class="btn principal">Enviar relato</button>');
+}
 function showCompleted(){
  pending=[];context={type:'completed',id:crypto.randomUUID(),repairId:crypto.randomUUID()};
  const body=`<label class="campo">Equipamento<select name="asset" required><option value="">Escolha</option>${state.assets.map(a=>`<option value="${a.id}" ${selected===a.id?'selected':''}>${esc(a.label)}</option>`).join('')}</select></label>
@@ -716,6 +728,14 @@ async function submit(event){
  form.querySelectorAll('[aria-invalid]').forEach(el=>el.removeAttribute('aria-invalid'));
  try{
   $('error').hidden=true;
+  if(ctx.type==='report'){
+   if(v.description.length<10)throw Error('Conte um pouco mais: pelo menos 10 letras.');
+   setBusy(form,true);form.querySelector('#saving').textContent='Enviando…';
+   try{await api.rpc('send_app_report',{p_app:'fleet',p_kind:v.kind,p_description:v.description,p_impact:v.impact,p_tela:{queue:'Pendências',all:'Histórico',cost:'Gastos'}[tab]})}
+   catch(e){if(e.sessionExpired)throw e;throw Error('Não foi enviado. Confira a internet e toque em Enviar de novo.')}
+   if(context===ctx&&form===$('entry'))closeSheet();
+   toast('Relato enviado.');return;
+  }
   if(ctx.type==='completed'){
    const amount=D.money(v.amount),file=form.elements.completed_receipt.files[0];
    if(amount===null)throw Error('Informe o valor do serviço. Use zero quando não houve cobrança.');
@@ -915,6 +935,7 @@ document.addEventListener('click',async event=>{
  if(b.id==='audit')return loadAudit();
  if(b.id==='refresh'||b.id==='retry')return load();
  if(b.id==='new')return showIssue(null);
+ if(b.id==='report')return showReport();
  if(b.id==='completed'&&!yard())return showCompleted();
  if(d.pickup && yard())return showPickup(state.issues.find(i=>i.id===d.pickup));
  if (d.task) {
