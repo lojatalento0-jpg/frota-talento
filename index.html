@@ -97,7 +97,9 @@ fieldset[disabled]{opacity:.85}.previous p{padding:8px 0;border-bottom:1px solid
 .summary .btn.largo{display:block;width:100%;margin:8px 0}
 dialog{scroll-padding-bottom:155px}
 #entry .body{padding-bottom:145px}
-#entry [aria-invalid=true]{border:2px solid var(--erro)}
+#entry [aria-invalid=true],#entry .tile:has([aria-invalid=true]){border:2px solid var(--erro)}
+#level{margin-top:-4px}#level:empty{display:none}
+.uploads{display:flex;gap:8px}.uploads .tile{flex:1;min-width:0}
 @media(max-width:680px){.topo .btn,.topo small,.vehicle span{font-size:14px}.search select{font-size:16px}.grid{gap:8px}.vehicle svg{height:38px}}
 @media(max-width:680px){.new{flex-direction:column}.new .btn{min-height:44px}.conteudo{padding-bottom:155px}.search select{width:100%}}
 
@@ -235,9 +237,9 @@ class FleetAPI {
   }
   return body;
  }
- async upload(path,file){
+ async upload(path,file,body){
   await this.refresh();
-  const body=await this.preparePhoto(file);
+  body??=await this.preparePhoto(file);
   const headers={apikey:this.config.key,Authorization:'Bearer '+this.session.access_token,'Content-Type':body.type,'x-upsert':'false'};
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),120000);
   try{
@@ -277,11 +279,38 @@ const FleetDomain={
   Transmissão:['Embreagem','Caixa de câmbio','Cardã','Cruzeta','Diferencial'],
   Estrutura:['Para-choque','Retrovisor','Porta','Vidro','Para-brisa','Carroceria','Para-lama']
  },
+ // Parts only one machine has, by asset id.
+ ownParts:{
+  0:['Garfo','Corrente da torre','Torre','Cilindro de elevação','Cilindro de inclinação'],
+  2:['Tomada de força','Bomba hidráulica','Comando do guindaste','Cilindro de elevação','Cilindro de extensão','Patola','Cabo de aço','Gancho','Giro do guindaste'],
+  3:['Braço da caçamba','Cilindro da caçamba','Articulação','Caçamba']
+ },
  suggestions(asset,category){
   const common=this.parts[category]||[];
-  return asset===2&&['Hidráulica','Estrutura'].includes(category)?
-   [...common,'Tomada de força','Bomba hidráulica','Comando do guindaste','Cilindro de elevação','Cilindro de extensão','Patola','Cabo de aço','Gancho','Giro do guindaste']:common;
+  return ['Hidráulica','Estrutura'].includes(category)?[...common,...(this.ownParts[asset]||[])]:common;
  },
+ // Level of a new problem, read from the part's name. The store approved this list on 2026-12-28; change levels only here.
+ // One word stands for every part that has it (Freio, Direção, Pneu). A longer name overrides the shorter one inside it (Bomba hidráulica, Bomba).
+ levels:[ // low, medium, high
+  ['Para-choque','Para-lama','Vidro','Estepe'],
+  ['Óleo','Filtro','Turbina','Bico','Bateria','Alternador','Motor de partida','Farol','Lanterna','Seta','Buzina','Fusível','Painel',
+   'Tomada de força','Bomba hidráulica','Amortecedor','Bucha','Embreagem','Câmbio','Diferencial','Retrovisor','Porta','Para-brisa','Carroceria','Caçamba'],
+  ['Freio','Lona','Tambor','Cuíca','Compressor','Direção','Pneu','Roda','Rolamento','Feixe','Mola','Cardã','Cardan','Cruzeta','Radiador','Bomba','Correia','Mangueira',
+   'Guindaste','Cilindro','Patola','Cabo de aço','Gancho','Garfo','Corrente','Torre','Braço','Articulação']
+ ],
+ // Whole words without accents, linking words or plurals, with a space on each side: " pneu furado ".
+ words:value=>' '+String(value??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/\bpara[\s-]+(?=choque|lama|brisa)/g,'para')
+  .split(/[^a-z0-9]+/).filter(word=>word&&!['d','de','da','do','das','dos'].includes(word))
+  .map(word=>word.replace(/oes$/,'ao').replace(/is$/,'l').replace(/([^r]r|z)es$/,'$1').replace(/s$/,'')).join(' ')+' ',
+ // Undefined when no name in the table is in the text. With more than one, the highest level wins.
+ partLevel(part){
+  const names=this.levels.flatMap((list,level)=>list.map(name=>[this.words(name),level])).sort((a,b)=>b[0].length-a[0].length);
+  let text=this.words(part),found;
+  for(const [name,level] of names)if(text.includes(name)){found=Math.max(found??0,level);text=text.replaceAll(name,' ')}
+  return found;
+ },
+ // A part that is not in the table follows its category. Doubt stays high.
+ level(part,category){return this.partLevel(part)??(['Motor','Elétrica','Transmissão','Estrutura'].includes(category)?1:2)},
  norm:value=>String(value??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]/g,''),
  money(raw){
   const text=String(raw).trim();
@@ -329,7 +358,7 @@ const shapes=[
 const svg=(d,v='0 0 24 24')=>`<svg aria-hidden="true" viewBox="${v}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const camera=svg('<path d="M3 6h4l2-3h6l2 3h4v14H3z"/><circle cx="12" cy="13" r="4"/>');
 const vehicle=i=>svg(`<path fill="none" stroke-width="2.5" d="${shapes[i]}"/>`+[i===0?19:17,i===0?44:i===3?49:63].map(x=>`<circle fill="white" cx="${x}" cy="45" r="${i===3?10:8}" stroke-width="3"/><circle cx="${x}" cy="45" r="2.5"/>`).join(''),'0 0 84 59');
-const priorities=['Baixa','Média','Alta'],impacts=['Só acabamento','Atrapalha o uso','Parou, há risco ou tenho dúvida'];
+const priorities=['Baixa','Média','Alta'];
 let state={assets:[],issues:[],repairs:[],proofs:[]},selected=null,tab='queue',context=null,pending=[],urls=[],toastTimer,busy=false,loadId=0;
 let heldForm=null;
 let signedInUser=null;
@@ -500,11 +529,12 @@ function results(){
 }
 const options=(items,value)=>items.map(v=>`<option value="${esc(v)}" ${v===value?'selected':''}>${esc(v)}</option>`).join('');
 const field=(label,key,value='',attrs='')=>`<label class="campo">${label}<input name="${key}" value="${esc(value)}" maxlength="120" ${attrs}></label>`;
+// Recent Android browsers may open only the gallery without capture, so photos have one button for each source.
 function attachmentSection(type,id,kind,title,canUpload){
  const saved=proofs(type,id,kind),queue=pending.filter(p=>p.kind===kind);
  return `<section class="fileblock" data-section="${kind}"><h3>${title}</h3>
  <div class="files">${saved.map((p,index)=>`<button type="button" class="tile" data-path="${esc(p.path)}">${camera}${p.path.endsWith('.pdf')?'PDF':title+' '+(index+1)} · ver</button>`).join('')}${queue.map(p=>`<div class="tile">${p.preview?'<img src="'+p.preview+'" alt="Prévia selecionada">':''}${esc(p.file.name)}<small>${p.uploaded?'Enviado':'Selecionado'}</small>${p.uploaded?'':`<button type="button" class="link" data-remove="${p.path}">Remover</button>`}</div>`).join('')}</div>
- ${canUpload?`<label class="tile upload">${camera}<span>${kind==='receipt'?'Anexar nota da oficina':'Tirar ou anexar fotos'}</span><input type="file" data-attach="${kind}" aria-label="${title}" ${kind==='receipt'?'':'multiple'} accept="image/jpeg,image/png,image/webp${kind==='receipt'?',application/pdf':''}"></label>`:saved.length?'':'<p class="muted">Sem anexo.</p>'}</section>`
+ ${canUpload?`<div class="uploads">${(kind==='receipt'?[['Anexar nota da oficina','']]:[['Tirar foto','capture="environment"'],['Anexar da galeria','multiple']]).map(([text,attrs])=>`<label class="tile upload">${camera}<span>${text}</span><input type="file" data-attach="${kind}" aria-label="${title}: ${text}" ${attrs} accept="image/jpeg,image/png,image/webp${kind==='receipt'?',application/pdf':''}"></label>`).join('')}</div>`:saved.length?'':'<p class="muted">Sem anexo.</p>'}</section>`
 }
 function openForm(title,body,actions){
  busy=false;
@@ -570,7 +600,7 @@ function showCompleted(){
  });
 }
 function showIssue(issue){
- pending=[];context={type:'issues',id:issue?.id||crypto.randomUUID(),record:issue||null};
+ pending=[];context={type:'issues',id:issue?.id||crypto.randomUUID(),record:issue||null,photoRequired:!issue};
  const office=!yard(),closed=!!issue?.closed_at,editable=office&&!closed;
  let body='';
  if(!issue){
@@ -578,9 +608,9 @@ function showIssue(issue){
   <label class="campo">Categoria<select name="category">${options(D.categories,D.categories.at(-1))}</select></label>
   <datalist id="part-suggestions"></datalist><div id="previous"></div>
   <label class="campo">Peça ou parte com defeito<input name="part" list="part-suggestions" required maxlength="90" placeholder="Ex. Pneu dianteiro esquerdo"></label>
-  <label class="campo">Como isso afeta o uso?<select name="priority" required><option value="">Escolha…</option>${impacts.map((v,i)=>`<option value="${i}">${v}</option>`).join('')}</select></label>
+  <p id="level" aria-live="polite"></p>
   <label class="campo">O que aconteceu? <small>(opcional)</small><textarea name="description" maxlength="500" rows="2"></textarea></label>
-  ${attachmentSection('issues',context.id,'before','Antes · opcional',true)}`
+  ${attachmentSection('issues',context.id,'before','Foto do problema',true)}`
  }else{
   const r=repairOf(issue);
   body=`<p class="muted">${esc(assetName(issue.asset))} · ${esc(issue.category)} · ${fmt(issue.opened_at)}</p><p>${badge(issue)}</p><p>${esc(issue.description)}</p><h3>${needs(issue)}</h3>
@@ -602,7 +632,7 @@ function showIssue(issue){
  openForm(issue?.part||'Relatar problema',body,actions);
  const el=$('entry').elements;
  if(!issue){
-  const update=()=>{$('previous').innerHTML=el.asset.value===''?'':issueHistory({asset:Number(el.asset.value),category:el.category.value,part:el.part.value});$('part-suggestions').innerHTML=D.suggestions(Number(el.asset.value),el.category.value).map(name=>'<option value='+JSON.stringify(name)+'></option>').join('')};
+  const update=()=>{$('previous').innerHTML=el.asset.value===''?'':issueHistory({asset:Number(el.asset.value),category:el.category.value,part:el.part.value});$('level').innerHTML=D.norm(el.part.value)?'Prioridade: '+badge({priority:D.level(el.part.value,el.category.value)}):'';$('part-suggestions').innerHTML=D.suggestions(Number(el.asset.value),el.category.value).map(name=>'<option value='+JSON.stringify(name)+'></option>').join('')};
   for(const key of ['asset','category','part'])el[key].addEventListener(key==='part'?'input':'change',update);
   update()
  }
@@ -632,13 +662,14 @@ function showRepair(issueId,repairId){
  openForm('Conserto e comprovante',body,`<button type="button" class="btn" data-close>Fechar</button>${locked?'':'<button type="submit" class="btn" value="save">Salvar</button><button type="submit" class="btn principal" value="finish-repair">Salvar e concluir</button>'}`);
  if($('existing'))$('existing').onchange=e=>{if(e.target.value)showRepair(issueId,e.target.value)};
 }
-function error(message){
+function error(message,field){
  $('error').textContent=message;$('error').hidden=false;
  const form=$('entry');
- let field=form?.querySelector(':invalid');
+ field??=form?.querySelector(':invalid');
  if(!field&&/Para concluir, informe oficina, data e valor/.test(message))
   field=['vendor','service_date','amount'].map(name=>form.elements[name]).find(input=>!input?.value);
  if(!field&&/Anexe a nota/.test(message))field=form.querySelector('[data-attach=receipt]');
+ if(!field&&/foto do problema/.test(message))field=form.querySelector('[data-attach=before]');
  // Keep the message beside the field it explains, or at the end of the form.
  if(field){
   (field.closest('.pair')||field.closest('.campo')||field.closest('section')||field).after($('error'));
@@ -657,15 +688,14 @@ function acceptsDuplicate(ctx,id,{asset,vendor,service_date,amount_cents}){
  ctx.duplicateAccepted=key;return true;
 }
 function redrawFiles(kind){
- const titles={before:'Antes · opcional',after:'Depois · opcional',receipt:'Nota da oficina'};
  const old=sheet.querySelector('[data-section="'+kind+'"]');
- if(old)old.outerHTML=attachmentSection(context.type,context.id,kind,titles[kind],true)
+ if(old)old.outerHTML=attachmentSection(context.type,context.id,kind,old.querySelector('h3').textContent,true)
 }
 async function uploadPending(){
  for(const item of pending){
   if(item.uploaded)continue;
   $('saving').textContent='Enviando '+item.file.name+'…';
-  await api.upload(item.path,item.file);item.uploaded=true;
+  await api.upload(item.path,item.file,item.body);item.uploaded=true;
  }
 }
 const disabledBefore=new WeakMap();
@@ -725,11 +755,17 @@ async function submit(event){
    if(action==='reopen'){
     setBusy(form,true);ctx.record=await api.rpc('fleet_set_closed',{p_id:ctx.id,p_closed:false,p_version:ctx.record.version});rememberIssue(ctx.record);
    }else{
+    if(ctx.photoRequired){
+     if(!pending.length)throw Error('Falta a foto do problema. Tire uma foto ou anexe da galeria.');
+     setBusy(form,true);
+     // A photo that cannot be opened must stop the report before it is saved.
+     for(const item of pending)item.body??=await api.preparePhoto(item.file);
+    }
     if(!ctx.record||!yard()){
      const part=v.part;
      if(!D.norm(part))throw Error('Informe a peça ou a parte com defeito.');
      if(!ctx.record&&state.issues.some(i=>!i.closed_at&&i.asset===Number(v.asset)&&D.norm(i.part)===D.norm(part))&&!confirm('Já existe uma pendência para esta peça. Abrir outra?'))return;
-     const payload={id:ctx.id,asset:ctx.record?.asset??Number(v.asset),part,category:v.category,description:v.description,priority:Number(v.priority),warranty_until:v.warranty_until||null};
+     const payload={id:ctx.id,asset:ctx.record?.asset??Number(v.asset),part,category:v.category,description:v.description,priority:ctx.photoRequired?D.level(part,v.category):Number(v.priority),warranty_until:v.warranty_until||null};
      const repair=ctx.record&&repairOf(ctx.record);
      if(payload.warranty_until&&repair?.service_date&&payload.warranty_until<repair.service_date)throw Error('Confira a data da garantia.');
      setBusy(form,true);
@@ -799,7 +835,7 @@ async function submit(event){
    }catch(recovery){if(context===ctx&&form===$('entry'))error(recovery.message)}
    return;
   }
-  if(context===ctx&&form===$('entry'))error(e.message+(ctx.savedThisAttempt&&pending.some(p=>!p.uploaded)?' O registro já foi salvo. Tente Salvar de novo para enviar os anexos pendentes.':''));
+  if(context===ctx&&form===$('entry'))error(e.message+(ctx.savedThisAttempt&&pending.some(p=>!p.uploaded)?' O registro já foi salvo. Toque em “'+(event.submitter?.textContent||'Salvar')+'” de novo para enviar os anexos pendentes.':''));
  }finally{if(context===ctx&&form===$('entry'))setBusy(form,false)}
 }
 sheet.addEventListener('change',event=>{
@@ -814,7 +850,7 @@ sheet.addEventListener('change',event=>{
    pending.push({kind,file,preview,path:D.proofPrefix(context.type,context.id,kind)+crypto.randomUUID()+'.'+ext,uploaded:false});
   }
   redrawFiles(kind);$('error').hidden=true;
- }catch(e){event.target.value='';error(e.message)}
+ }catch(e){event.target.value='';error(e.message,event.target)}
 });
 sheet.addEventListener('input',event=>{if(context&&!event.target.dataset.attach)context.dirty=true});
 sheet.addEventListener('cancel',event=>{
@@ -889,9 +925,7 @@ document.addEventListener('click',async event=>{
   if (input) {
    input.closest('details')?.setAttribute('open', '');
    input.closest('section').scrollIntoView({block:'center'});
-   if (d.task === 'after') input.setAttribute('capture','environment');
    input.click();
-   input.removeAttribute('capture');
   }
   return;
  }
